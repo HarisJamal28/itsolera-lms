@@ -177,7 +177,7 @@ await step('completed student reviews the course; admin can hide it', async () =
 await step('community: post, reply, report (deduplicated), moderate', async () => {
   const p = expect(await api('POST', `/api/courses/${ctx.courseId}/posts`, { token: ctx.student, body: { body: 'Hello class' } }), 201);
   expect(await api('POST', `/api/courses/${ctx.courseId}/posts/${p.id}/replies`, { token: ctx.instructor, body: { body: 'Welcome!' } }), 201);
-  expect((await api('POST', `/api/courses/${ctx.courseId}/posts/${p.id}/report`, { token: ctx.student, body: { reason: 'Testing reports' } })).status, 201);
+  expect(await api('POST', `/api/courses/${ctx.courseId}/posts/${p.id}/report`, { token: ctx.student, body: { reason: 'Testing reports' } }), 201);
   const dup = expect(await api('POST', `/api/courses/${ctx.courseId}/posts/${p.id}/report`, { token: ctx.student, body: { reason: 'Testing reports' } }), 200); if (!dup.duplicate) throw new Error('report not deduplicated');
   expect(await api('DELETE', `/api/courses/${ctx.courseId}/posts/${p.id}`, { token: ctx.instructor }), 200);
 });
@@ -197,7 +197,7 @@ await step('admin disables the test course and test accounts', async () => {
   expect(await api('PATCH', `/api/admin/users/${ctx.studentUid}`, { token: ctx.admin, body: { status: 'disabled' } }), 200);
   expect(await api('PATCH', `/api/admin/users/${ctx.instructorUid}`, { token: ctx.admin, body: { status: 'disabled' } }), 200);
 });
-await step('a disabled account\'s old token stops working', async () => expect(await api('GET', '/api/me', { token: ctx.student }), 401));
+await step('a disabled account\'s old token is refused (403 account_disabled)', async () => expect(await api('GET', '/api/me', { token: ctx.student }), 403, 'account_disabled'));
 
 console.log(`\n${failed === 0 ? 'ALL GOOD' : 'FAILURES'}: ${passed} passed, ${failed} failed\n`);
 process.exit(failed === 0 ? 0 : 1);
