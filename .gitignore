@@ -1,0 +1,20 @@
+# dependencies / build
+node_modules/
+dist/
+.vercel/
+coverage/
+
+# secrets - never commit
+.env
+.env.*
+!.env.example
+*serviceAccount*.json
+*-firebase-adminsdk-*.json
+*.pem
+
+# tooling noise
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+.firebase/
+.DS_Store

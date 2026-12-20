@@ -1,0 +1,17 @@
+{
+  "name": "itsolera-lms-tools",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Repo-level tooling: Firestore rules tests and deploys. App code lives in client/ and server/.",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "rules:test": "firebase emulators:exec --only firestore --project demo-itsolera \"node --test firebase/tests/rules.test.js\"",
+    "rules:deploy": "firebase deploy --only firestore"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
+    "firebase": "^12.19.0",
+    "firebase-tools": "^16.0.1"
+  }
+}

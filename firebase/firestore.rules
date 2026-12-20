@@ -1,0 +1,201 @@
+rules_version = '2';
+
+// ITSolera LMS - Firestore security rules
+// ----------------------------------------------------------------------------
+// Principles
+//  1. Deny by default. Anything not matched below is denied (see the last block).
+//  2. Browsers can READ (where allowed) but NEVER WRITE. Every write goes through
+//     the Express backend, which uses the Admin SDK and bypasses these rules.
+//  3. Role = Firebase custom claim (request.auth.token.role), set only by the
+//     backend. A role stored in a document is for display and is never trusted.
+//  4. Rules are not filters: clients must send queries that already match the
+//     rule (e.g. where('status','==','accepted')), otherwise the query is denied.
+// ----------------------------------------------------------------------------
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------- helpers
+    function signedIn()     { return request.auth != null; }
+    function uid()          { return request.auth.uid; }
+    function role()         { return request.auth.token.get('role', ''); }
+    function hasRole()      { return signedIn() && role() in ['student', 'instructor', 'admin']; }
+    function isAdmin()      { return signedIn() && role() == 'admin'; }
+    function isInstructor() { return signedIn() && role() == 'instructor'; }
+    function isStudent()    { return signedIn() && role() == 'student'; }
+
+    // Student has an enrollment doc for this course (doc id = uid_courseId). Costs ~1 read.
+    function isEnrolled(courseId) {
+      return isStudent() &&
+        exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId));
+    }
+
+    // Signed-in instructor owns this course. Costs ~1 read.
+    function ownsCourse(courseId) {
+      return isInstructor() &&
+        get(/databases/$(database)/documents/courses/$(courseId)).data.instructorId == request.auth.uid;
+    }
+
+    // For top-level docs that carry userId (the student) and instructorId (the teacher).
+    function ownerTeacherOrAdmin() {
+      return isAdmin()
+        || (hasRole() && resource.data.userId == request.auth.uid)
+        || (isInstructor() && resource.data.instructorId == request.auth.uid);
+    }
+
+    // ------------------------------------------------------------------ users
+    match /users/{userId} {
+      // Own profile only (also lets the client notice a claims change before the claim exists); admin reads all.
+      allow read: if isAdmin() || (signedIn() && uid() == userId);
+      allow write: if false;           // profile + role changes are backend-only
+
+      match /notifications/{notificationId} {
+        allow read: if hasRole() && uid() == userId;   // private inbox
+        allow write: if false;                          // backend creates / marks read
+      }
+    }
+
+    // ------------------------------------------------------- reference & site
+    match /categories/{categoryId} {
+      allow read: if hasRole();        // needed by the catalog
+      allow write: if false;
+    }
+
+    match /settings/public {
+      allow read: if true;             // footer, site name, registration mode: needed before login
+      allow write: if false;
+    }
+
+    match /settings/payment {
+      allow read: if hasRole();        // bank challan details: members only
+      allow write: if false;
+    }
+
+    match /announcements/{announcementId} {
+      allow read: if hasRole();        // admin notices shown on dashboards
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------------- courses
+    match /courses/{courseId} {
+      // Catalog sees accepted courses; owner sees own (any status); admin sees all;
+      // an enrolled student keeps access even if the course is later disabled.
+      allow read: if hasRole() && (
+        resource.data.status == 'accepted'
+        || isAdmin()
+        || resource.data.instructorId == request.auth.uid
+        || isEnrolled(courseId)
+      );
+      allow write: if false;           // create/approve/edit via backend
+
+      // Curriculum (sections + lecture video ids): paying students, owner, admin only.
+      match /content/{docId} {
+        allow read: if isAdmin() || ownsCourse(courseId) || isEnrolled(courseId);
+        allow write: if false;
+      }
+
+      // Quiz questions WITHOUT answers (answers live in /quizKeys). Students see published only.
+      match /quizzes/{quizId} {
+        allow read: if isAdmin() || ownsCourse(courseId)
+          || (isEnrolled(courseId) && resource.data.published == true);
+        allow write: if false;
+      }
+
+      // Assignments and projects. Students see published only.
+      match /assignments/{assignmentId} {
+        allow read: if isAdmin() || ownsCourse(courseId)
+          || (isEnrolled(courseId) && resource.data.published == true);
+        allow write: if false;
+      }
+
+      // Live class sessions (links only).
+      match /sessions/{sessionId} {
+        allow read: if isAdmin() || ownsCourse(courseId) || isEnrolled(courseId);
+        allow write: if false;
+      }
+
+      // Community posts. Students see visible posts only; moderators see removed ones too.
+      match /posts/{postId} {
+        allow read: if isAdmin() || ownsCourse(courseId)
+          || (isEnrolled(courseId) && resource.data.status == 'visible');
+        allow write: if false;
+
+        match /replies/{replyId} {
+          allow read: if isAdmin() || ownsCourse(courseId)
+            || (isEnrolled(courseId) && resource.data.status == 'visible');
+          allow write: if false;
+        }
+      }
+    }
+
+    // ------------------------------------------- learner records (top level)
+    // Each doc carries userId (student) and instructorId so one rule covers all.
+    match /enrollments/{enrollmentId} {
+      allow read: if ownerTeacherOrAdmin();   // student: own; instructor: own students only
+      allow write: if false;                  // created in the mark-paid transaction
+    }
+
+    match /progress/{progressId} {
+      allow read: if ownerTeacherOrAdmin();
+      allow write: if false;
+    }
+
+    match /results/{resultId} {
+      allow read: if ownerTeacherOrAdmin();
+      allow write: if false;
+    }
+
+    match /quizAttempts/{attemptId} {
+      allow read: if ownerTeacherOrAdmin();
+      allow write: if false;                  // attempts are created and scored by the backend
+    }
+
+    match /submissions/{submissionId} {
+      allow read: if ownerTeacherOrAdmin();   // other students never see your work
+      allow write: if false;
+    }
+
+    // ------------------------------------------------------------------ money
+    match /invoices/{invoiceId} {
+      allow read: if isAdmin() || (hasRole() && resource.data.userId == request.auth.uid);
+      allow write: if false;                  // amounts are computed server-side
+    }
+
+    // ----------------------------------------------------------- reviews etc.
+    match /reviews/{reviewId} {
+      // Visible reviews for members; the author sees their own; admin sees all.
+      allow read: if hasRole() && (
+        resource.data.hidden == false
+        || isAdmin()
+        || resource.data.userId == request.auth.uid
+      );
+      allow write: if false;                  // rating math happens in a backend transaction
+    }
+
+    match /reports/{reportId} {
+      allow read: if isAdmin() || (isInstructor() && resource.data.instructorId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ----------------------------------------------------------- certificates
+    match /certificates/{certificateId} {
+      allow read: if isAdmin() || (hasRole() && resource.data.userId == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /certificateVerifications/{certificateId} {
+      allow get: if true;              // public verify-by-ID page (IDs are random, unguessable)
+      allow list: if false;            // nobody can enumerate certificates
+      allow write: if false;
+    }
+
+    // ------------------------------------------------------ server-only data
+    match /quizKeys/{quizId}      { allow read, write: if false; }   // correct answers: backend only
+    match /counters/{counterId}   { allow read, write: if false; }   // invoice numbering
+    match /fileCleanup/{cleanupId} { allow read, write: if false; }  // failed Supabase deletes queue
+
+    // ------------------------------------------------------- deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
